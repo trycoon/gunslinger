@@ -15,7 +15,9 @@ const BANDIT_PAIR_GAP := Vector2(0.15, 0.35)
 const STAGE_CLEAR_HOLD := 0.8
 const STAGE_SCROLL_DURATION := 1.8
 const BRIDGE_TIMEOUT := 3.0
-const BOSS_DUEL_SECONDS := 3.0
+const BOSS_DRAW_DELAY := Vector2(2.0, 7.0)
+const BOSS_MOUSE_DUEL_SECONDS := 3.0
+const BOSS_LIGHTGUN_DUEL_SECONDS := 5.0
 const BOSS_STAGE_INTERVAL := 5
 const REACTION_REDUCTION_PER_STAGE := 0.03
 const MINIMUM_REACTION_MULTIPLIER := 0.6
@@ -42,6 +44,8 @@ var transition_elapsed := 0.0
 var paused_state := "playing"
 var combat_started_at := 0.0
 var boss_time_left := 0.0
+var boss_draw_delay_left := 0.0
+var boss_draw_called := false
 var boss_name := ""
 var boss_variant := -1
 var bottles: Array[Dictionary] = []
@@ -393,7 +397,9 @@ func _start_boss_duel() -> void:
 	actors.clear()
 	shots.clear()
 	burst_timer = -1.0
-	boss_time_left = BOSS_DUEL_SECONDS
+	boss_draw_called = false
+	boss_draw_delay_left = rng.randf_range(BOSS_DRAW_DELAY.x, BOSS_DRAW_DELAY.y)
+	boss_time_left = 0.0
 	var names := BOSS_NAMES.filter(func(name: String) -> bool: return name != boss_name)
 	boss_name = names[rng.randi_range(0, names.size() - 1)]
 	var variants: Array[int] = []
@@ -401,8 +407,10 @@ func _start_boss_duel() -> void:
 		if variant != boss_variant:
 			variants.append(variant)
 	boss_variant = variants[rng.randi_range(0, variants.size() - 1)]
-	_notice(boss_name + ": DRAW!")
-	_sound("draw")
+	_notice("Wait for the draw...")
+
+func _boss_duel_seconds() -> float:
+	return BOSS_LIGHTGUN_DUEL_SECONDS if input_mode == "Lightgun" else BOSS_MOUSE_DUEL_SECONDS
 
 func _win_boss_duel() -> void:
 	lives += 1
@@ -648,9 +656,17 @@ func _process(delta: float) -> void:
 		else:
 			_tick_game(delta)
 	elif state == "boss":
-		boss_time_left = maxf(0.0, boss_time_left - delta)
-		if boss_time_left == 0.0:
-			_lose_boss_duel()
+		if not boss_draw_called:
+			boss_draw_delay_left = maxf(0.0, boss_draw_delay_left - delta)
+			if boss_draw_delay_left == 0.0:
+				boss_draw_called = true
+				boss_time_left = _boss_duel_seconds()
+				_notice(boss_name + ": DRAW!")
+				_sound("draw")
+		else:
+			boss_time_left = maxf(0.0, boss_time_left - delta)
+			if boss_time_left == 0.0:
+				_lose_boss_duel()
 	elif state == "transition":
 		_tick_transition(delta)
 	queue_redraw()
@@ -765,8 +781,10 @@ func _shoot(point: Vector2, found: bool = true) -> void:
 			_notice("Miss: laser point not detected")
 			return
 		shots.append({"point": point, "ttl": 0.18})
-		if _boss_hitbox().has_point(point):
+		if boss_draw_called and _boss_hitbox().has_point(point):
 			_win_boss_duel()
+		elif not boss_draw_called:
+			_notice("Too soon! Wait for DRAW.")
 		return
 	if state != "playing":
 		if found: _activate_button(point)
@@ -925,14 +943,14 @@ func _draw() -> void:
 	if state in ["playing", "boss", "transition", "paused", "gameover"]:
 		_draw_hud()
 	if state in ["playing", "boss"]:
+		if state == "boss":
+			_draw_boss()
 		for shot in shots:
 			var point: Vector2 = shot.point
 			draw_line(point - Vector2(4, 4), point + Vector2(4, 4), Color("ffe8a0"), 2)
 			draw_line(point + Vector2(-4, 4), point + Vector2(4, -4), Color("ffe8a0"), 2)
 		if input_mode == "Mouse": _draw_crosshair(get_global_mouse_position())
 		if muzzle_flash > 0.0: draw_rect(Rect2(0, 340, 640, 20), Color(1.0, 0.85, 0.5, 0.3))
-		if state == "boss":
-			_draw_boss()
 	elif state == "transition":
 		draw_rect(Rect2(145, 137, 350, 68), Color(0.07, 0.06, 0.05, 0.90))
 		_center("STAGE %d CLEAR" % stage, 165, 25, Color("f2cc7a"))
@@ -982,10 +1000,13 @@ func _draw_hud() -> void:
 	_text("STAGE %d    BANDITS %d / %d" % [stage, stage_bandits_defeated, stage_bandits_total], Vector2(12, 43), 11, Color("f2cc7a"))
 	_text(str(town.get("name", "")), Vector2(390, 43), 11, Color("cfb78f"))
 	if state == "boss":
-		var bar := Rect2(228, 53, 184, 6)
+		var bar := Rect2(BOSS_POSITION.x - 92.0, BOSS_POSITION.y - 96.0, 184, 6)
 		draw_rect(bar, Color("3b261e"))
-		draw_rect(Rect2(bar.position, Vector2(bar.size.x * boss_time_left / BOSS_DUEL_SECONDS, bar.size.y)), Color("d45735"))
-		_center(boss_name + " - DRAW!", 72, 12, Color("ffd080"))
+		if boss_draw_called:
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * boss_time_left / _boss_duel_seconds(), bar.size.y)), Color("d45735"))
+			_center(boss_name + " - DRAW!", 171, 12, Color("ffd080"))
+		else:
+			_center(boss_name + " - WAIT FOR DRAW", 171, 12, Color("ffd080"))
 	_text("ESC pause   F11 fullscreen" + ("   Right click reload" if magazine else ""), Vector2(10, 352), 10, Color("dbc098"))
 
 func _bottle_hitbox(position: Vector2) -> Rect2:
@@ -1024,18 +1045,18 @@ func _draw_boss() -> void:
 	draw_rect(Rect2(point + Vector2(-8, -31), Vector2(16, 3)), Color("59332b"))
 	match boss_variant:
 		0:
-			draw_rect(Rect2(point + Vector2(-22, -61), Vector2(44, 6)), hat)
-			draw_rect(Rect2(point + Vector2(-14, -72), Vector2(28, 13)), hat)
-			draw_rect(Rect2(point + Vector2(-16, -60), Vector2(32, 3)), accent)
+			draw_rect(Rect2(point + Vector2(-22, -49), Vector2(44, 5)), hat)
+			draw_rect(Rect2(point + Vector2(-14, -60), Vector2(28, 12)), hat)
+			draw_rect(Rect2(point + Vector2(-16, -48), Vector2(32, 3)), accent)
 		1:
-			draw_rect(Rect2(point + Vector2(-19, -60), Vector2(38, 5)), hat)
-			draw_rect(Rect2(point + Vector2(-11, -76), Vector2(22, 18)), hat)
-			draw_rect(Rect2(point + Vector2(-11, -62), Vector2(22, 3)), accent)
+			draw_rect(Rect2(point + Vector2(-19, -49), Vector2(38, 5)), hat)
+			draw_rect(Rect2(point + Vector2(-11, -65), Vector2(22, 17)), hat)
+			draw_rect(Rect2(point + Vector2(-11, -48), Vector2(22, 3)), accent)
 			draw_rect(Rect2(point + Vector2(-14, -41), Vector2(10, 5)), Color("1d1b1d"))
 		2:
-			draw_rect(Rect2(point + Vector2(-24, -62), Vector2(48, 6)), hat)
-			draw_rect(Rect2(point + Vector2(-13, -71), Vector2(26, 12)), hat)
-			draw_rect(Rect2(point + Vector2(-18, -61), Vector2(36, 3)), accent)
+			draw_rect(Rect2(point + Vector2(-24, -49), Vector2(48, 5)), hat)
+			draw_rect(Rect2(point + Vector2(-13, -60), Vector2(26, 12)), hat)
+			draw_rect(Rect2(point + Vector2(-18, -48), Vector2(36, 3)), accent)
 			draw_rect(Rect2(point + Vector2(-14, -29), Vector2(28, 4)), accent)
 	draw_rect(Rect2(point + Vector2(-26, -14), Vector2(13, 3)), Color("b7b9b4"))
 	draw_rect(Rect2(point + Vector2(13, -14), Vector2(13, 3)), Color("b7b9b4"))

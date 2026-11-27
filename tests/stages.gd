@@ -191,13 +191,18 @@ func _run() -> void:
 	game.stage_bandits_defeated = game.stage_bandits_total
 	game.actors.clear()
 	game._check_stage_clear()
-	check(game.state == "boss" and is_equal_approx(game.boss_time_left, game.BOSS_DUEL_SECONDS), "every fifth cleared stage starts a boss shootdown")
+	check(game.state == "boss" and not game.boss_draw_called, "every fifth cleared stage starts a boss shootdown waiting for draw")
+	check(game.boss_draw_delay_left >= game.BOSS_DRAW_DELAY.x and game.boss_draw_delay_left <= game.BOSS_DRAW_DELAY.y, "boss draw wait is randomized between two and seven seconds")
 	var first_boss_name: String = game.boss_name
 	var first_boss_variant: int = game.boss_variant
 	check(first_boss_name in game.BOSS_NAMES, "boss shootdown uses a named outlaw from the boss roster")
 	check(first_boss_variant >= 0 and first_boss_variant < game.BOSS_VARIANT_COUNT, "boss shootdown uses a defined pixel-art variant")
 	check(game._boss_hitbox().size == Vector2(48, 72), "boss hitbox retains the one-and-a-half character scale")
 	var lives_before_boss: int = game.lives
+	game._shoot(game.BOSS_POSITION + Vector2(0, -60))
+	check(game.state == "boss" and game.lives == lives_before_boss, "shooting before draw cannot damage the boss")
+	game._process(game.boss_draw_delay_left)
+	check(game.boss_draw_called and is_equal_approx(game.boss_time_left, game.BOSS_MOUSE_DUEL_SECONDS), "draw starts a three-second mouse shoot window")
 	game._shoot(game.BOSS_POSITION + Vector2(0, -60))
 	check(game.state == "transition" and game.lives == lives_before_boss + 1, "defeating the boss awards one life and starts the next stage transition")
 	game._process(game.STAGE_CLEAR_HOLD + game.STAGE_SCROLL_DURATION)
@@ -210,7 +215,10 @@ func _run() -> void:
 	lives_before_boss = game.lives
 	check(game.boss_name in game.BOSS_NAMES and game.boss_name != first_boss_name, "consecutive boss shootdowns use different outlaw names")
 	check(game.boss_variant != first_boss_variant, "consecutive boss shootdowns use different visual variants")
-	game._process(game.BOSS_DUEL_SECONDS)
+	game.input_mode = "Lightgun"
+	game._process(game.boss_draw_delay_left)
+	check(is_equal_approx(game.boss_time_left, game.BOSS_LIGHTGUN_DUEL_SECONDS), "draw starts a five-second lightgun shoot window")
+	game._process(game.BOSS_LIGHTGUN_DUEL_SECONDS)
 	check(game.state == "transition" and game.lives == lives_before_boss - 1, "timing out a boss shootdown costs one life and continues")
 
 	print("Stages and city: %d checks, %d failures" % [checks, failures])
