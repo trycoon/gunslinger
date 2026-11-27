@@ -1,7 +1,7 @@
 # Gunslinger
 
 Offline western arcade prototype for Godot 4, Ubuntu x86_64 and Raspberry Pi 5
-ARM64. Original procedural pixel art and synthesized effects. Short original synthesized English lines; no blood or music.
+ARM64. Original procedural pixel art and WAV sound effects. No blood or music.
 
 ## Start with a mouse
 
@@ -123,7 +123,7 @@ different names:
 
 ```sh
 sudo apt update
-sudo apt install python3-venv python3-opencv python3-numpy bluez espeak-ng libgl1 libegl1 \
+sudo apt install python3-venv python3-opencv python3-numpy bluez libgl1 libegl1 \
   libx11-6 libxcursor1 libxinerama1 libxrandr2 libxi6 libasound2t64 libpulse0
 # Pi CSI camera only:
 sudo apt install python3-picamera2 rpicam-apps

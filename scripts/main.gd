@@ -143,9 +143,15 @@ func _ready() -> void:
 			var player := AudioStreamPlayer.new()
 			var sound_path := "res://assets/audio/%s.wav" % sound
 			if not ResourceLoader.exists(sound_path):
+				push_error("Missing audio resource: " + sound_path)
 				player.free()
 				continue
-			player.stream = load(sound_path)
+			var stream := load(sound_path)
+			if not stream is AudioStream:
+				push_error("Invalid audio resource: " + sound_path)
+				player.free()
+				continue
+			player.stream = stream
 			player.volume_db = -10.0
 			add_child(player)
 			audio_players[sound] = player

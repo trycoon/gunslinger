@@ -16,7 +16,7 @@ Python 3.12.7, NumPy 2.5.4, OpenCV 4.14.0 and Bleak 3.0.2 were used.
 | Duplicate and expired shots | PASS | UDP events rejected in the running Godot scene |
 | Score and settings persistence | PASS | Actual disk write and reload using isolated test paths |
 | Menu/game/game-over rendering | PASS | Rendered using real OpenGL Compatibility, visually inspected |
-| Original effects and speech | PASS | Seven WAV files generated and imported into Godot |
+| WAV effects and speech | PASS | Checked-in WAV files imported into Godot |
 | Shell and Python syntax | PASS | bash -n and compileall |
 | Ubuntu installation/autostart | NOT RUN | Script provided and syntax checked; no Ubuntu host attached |
 | Linux x86_64/ARM64 exports | NOT RUN | Presets provided; target export templates not downloaded |

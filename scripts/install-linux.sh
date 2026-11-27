@@ -19,7 +19,6 @@ cp -L "$project_dir/.tools/godot" "$install_dir/.tools/godot"
 chmod +x "$install_dir/.tools/godot" "$install_dir/scripts/run.sh"
 /usr/bin/python3 -m venv --system-site-packages "$install_dir/.venv"
 "$install_dir/.venv/bin/python" -m pip install 'bleak>=1.0,<4'
-"$install_dir/.venv/bin/python" "$install_dir/scripts/generate_audio.py"
 "$install_dir/.tools/godot" --headless --path "$install_dir" --editor --import
 configure_args=()
 if (( $# > 0 )); then configure_args+=(--backend "$camera_backend"); fi
