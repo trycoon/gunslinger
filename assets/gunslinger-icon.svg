@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6e3f29"/>
+      <stop offset="1" stop-color="#241a18"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="1" stop-color="#bc7428"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="36" fill="url(#sky)"/>
+  <circle cx="128" cy="128" r="100" fill="#171416" stroke="#d89b45" stroke-width="8"/>
+  <path d="M128 31 143 55 171 48 177 76 207 83 193 110 213 128 193 147 207 174 177 181 171 209 143 201 128 225 113 201 85 209 79 181 49 174 63 147 43 128 63 110 49 83 79 76 85 48 113 55Z"
+        fill="url(#gold)" stroke="#6b3b20" stroke-width="6"/>
+  <circle cx="128" cy="128" r="62" fill="#3b2420" stroke="#f4c76b" stroke-width="5"/>
+  <path d="M88 96h82v18h-48l-8 11-9-11H88Zm79 10 30 42h-25l-9-14h-18l-7-12 15-16Z"
+        fill="#d7c2a0" stroke="#171416" stroke-width="6" stroke-linejoin="round"/>
+  <path d="m168 96-82 18 3 14 49-7 11 44 25-7-14-47 8-15Z"
+        fill="#a8a097" stroke="#171416" stroke-width="6" stroke-linejoin="round"/>
+  <circle cx="128" cy="91" r="10" fill="#d7c2a0"/>
+  <path d="M104 184h48" stroke="#f4c76b" stroke-width="6" stroke-linecap="round"/>
+  <text x="128" y="214" fill="#2b1c18" font-family="sans-serif" font-size="18" font-weight="bold" text-anchor="middle">GUNSLINGER</text>
+</svg>

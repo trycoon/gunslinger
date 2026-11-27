@@ -26,6 +26,7 @@ if (( $# > 0 )); then configure_args+=(--backend "$camera_backend"); fi
   "$install_dir/bridge/config.example.json" "${configure_args[@]}"
 INSTALL_DIR="$install_dir" /usr/bin/python3 - <<'SETUP'
 import os
+import subprocess
 from pathlib import Path
 installation = Path(os.environ['INSTALL_DIR'])
 launcher = installation / 'launch.sh'
@@ -41,9 +42,18 @@ trap cleanup EXIT INT TERM
 """)
 launcher.chmod(0o755)
 quoted = str(launcher).replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('`', '\\`')
-entry = '[Desktop Entry]\nType=Application\nName=Gunslinger\nComment=Western arcade shooting game\nExec="' + quoted + '"\nTerminal=false\nCategories=Game;\nX-GNOME-Autostart-enabled=true\n'
+icon = installation / 'assets' / 'gunslinger-icon.svg'
+entry = '[Desktop Entry]\nType=Application\nName=Gunslinger\nComment=Western arcade shooting game\nExec="' + quoted + '"\nIcon=' + str(icon) + '\nTerminal=false\nCategories=Game;\nStartupWMClass=Godot Engine\nX-GNOME-Autostart-enabled=true\n'
 for directory in (Path.home()/'.config/autostart', Path.home()/'.local/share/applications'):
     (directory/'gunslinger.desktop').write_text(entry)
+desktop = Path.home()/'.local/share/applications/gunslinger.desktop'
+desktop_dir = Path.home()/'Desktop'
+desktop_dir.mkdir(exist_ok=True)
+desktop_shortcut = desktop_dir/'Gunslinger.desktop'
+desktop_shortcut.write_text(desktop.read_text())
+desktop_shortcut.chmod(0o755)
+subprocess.run(["gio", "set", str(desktop_shortcut), "metadata::trusted", "true"],
+               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 command = Path.home()/'.local/bin/gunslinger'
 if command.is_symlink(): command.unlink()
 command.symlink_to(launcher)
