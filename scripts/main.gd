@@ -16,7 +16,7 @@ const STAGE_CLEAR_HOLD := 0.8
 const STAGE_SCROLL_DURATION := 1.8
 const BRIDGE_TIMEOUT := 3.0
 const BOSS_DRAW_DELAY := Vector2(2.0, 7.0)
-const BOSS_MOUSE_DUEL_SECONDS := 3.0
+const BOSS_MOUSE_DUEL_SECONDS := 2.0
 const BOSS_LIGHTGUN_DUEL_SECONDS := 5.0
 const BOSS_STAGE_INTERVAL := 5
 const REACTION_REDUCTION_PER_STAGE := 0.03
@@ -49,6 +49,7 @@ var boss_draw_called := false
 var boss_name := ""
 var boss_variant := -1
 var bottles: Array[Dictionary] = []
+var bottle_fragments: Array[Dictionary] = []
 
 var state := "menu"
 var input_mode := "Mouse"
@@ -143,9 +144,22 @@ func _ready() -> void:
 	_load_scores()
 	config_request.request("http://127.0.0.1:4244/calibration")
 	if DisplayServer.get_name() != "headless":
-		for sound in ["shot", "shot-with-reload", "reload", "enemy", "civilian", "draw", "dont_shoot", "death1", "death2", "glass"]:
+		var sound_files := {
+			"shot": "shot.wav",
+			"shot-with-reload": "shot-with-reload.wav",
+			"reload": "reload.wav",
+			"enemy": "enemy.wav",
+			"draw": "draw.wav",
+			"dont_shoot": "dont-shoot.wav",
+			"death1": "death1.wav",
+			"death2": "death2.wav",
+			"death3": "death3.wav",
+			"glass": "glass.wav",
+			"western": "western.mp3",
+		}
+		for sound in sound_files:
 			var player := AudioStreamPlayer.new()
-			var sound_path := "res://assets/audio/%s.wav" % sound
+			var sound_path: String = "res://assets/audio/" + str(sound_files[sound])
 			if not ResourceLoader.exists(sound_path):
 				push_error("Missing audio resource: " + sound_path)
 				player.free()
@@ -156,7 +170,9 @@ func _ready() -> void:
 				player.free()
 				continue
 			player.stream = stream
-			player.volume_db = -10.0
+			player.volume_db = -10.0 if sound != "western" else -16.0
+			if sound == "western" and stream is AudioStreamMP3:
+				stream.loop = true
 			add_child(player)
 			audio_players[sound] = player
 	_show_menu()
@@ -301,12 +317,14 @@ func _show_menu() -> void:
 	_button("CALIBRATION", Rect2(122, 294, 124, 26), _show_calibration)
 	_button("HIGHSCORES", Rect2(258, 294, 124, 26), _show_scores)
 	_button("QUIT", Rect2(394, 294, 124, 26), _confirm_quit)
+	_play_background_music()
 
 func _confirm_quit() -> void:
 	quit_dialog.popup_centered()
 
 func _start_game() -> void:
 	_clear_ui()
+	_stop_background_music()
 	state = "playing"
 	actors.clear()
 	shots.clear()
@@ -331,6 +349,7 @@ func _begin_stage(layout: Dictionary) -> void:
 	stage_bandits_defeated = 0
 	actors.clear()
 	shots.clear()
+	bottle_fragments.clear()
 	bottles = _place_bottles(layout)
 	spawn_timer = _next_spawn_delay()
 	burst_timer = -1.0
@@ -454,6 +473,7 @@ func _show_scores() -> void:
 	state = "scores"
 	_clear_ui()
 	_button("BACK", Rect2(260, 308, 120, 28), _show_menu)
+	_play_background_music()
 
 func _pause() -> void:
 	if state not in ["playing", "transition"]: return
@@ -468,6 +488,7 @@ func _resume_game() -> void:
 	state = paused_state
 
 func _show_calibration() -> void:
+	_stop_background_music()
 	state = "calibration"
 	_clear_ui()
 	calibration_points.clear()
@@ -640,6 +661,8 @@ func _process(delta: float) -> void:
 	
 	for shot in shots: shot.ttl -= delta
 	shots = shots.filter(func(shot: Dictionary) -> bool: return shot.ttl > 0.0)
+	if state in ["playing", "boss", "transition"]:
+		_tick_bottle_fragments(delta)
 	if state == "calibration":
 		preview_timer -= delta
 		if preview_timer <= 0.0 and not preview_busy:
@@ -761,11 +784,19 @@ func _reload() -> void:
 func _sound(key: String) -> void:
 	if audio_players.has(key): audio_players[key].play()
 
+func _play_background_music() -> void:
+	if audio_players.has("western") and not audio_players.western.playing:
+		audio_players.western.play()
+
+func _stop_background_music() -> void:
+	if audio_players.has("western"):
+		audio_players.western.stop()
+
 func _shot_sound() -> String:
 	return "shot-with-reload" if input_mode == "Mouse" and magazine else "shot"
 
 func _death_sound() -> String:
-	return "death1" if rng.randi_range(0, 1) == 0 else "death2"
+	return "death%d" % rng.randi_range(1, 3)
 
 func _shoot(point: Vector2, found: bool = true) -> void:
 	if state == "transition": return
@@ -808,7 +839,6 @@ func _shoot(point: Vector2, found: bool = true) -> void:
 		if head.has_point(point) or body.has_point(point):
 			actors.remove_at(index)
 			if actor.civilian:
-				_sound("civilian")
 				_sound("dont_shoot")
 				_notice("Civilian hit! One life lost")
 				_damage()
@@ -821,12 +851,14 @@ func _shoot(point: Vector2, found: bool = true) -> void:
 				var bonus := roundi(100.0 * maxf(0.0, 1.0 - (elapsed - float(actor.born)) / float(actor.reaction)))
 				var earned := 100 + bonus + (75 if head.has_point(point) else 0)
 				score += earned
-				if rng.randf() < 0.3: _sound(_death_sound())
+				_sound(_death_sound())
 				_notice(("HEADSHOT " if head.has_point(point) else "HIT ") + "+%d" % earned)
 				_check_stage_clear()
 			return
 	for index in range(bottles.size() - 1, -1, -1):
-		if _bottle_hitbox(bottles[index].position).has_point(point):
+		var bottle: Dictionary = bottles[index]
+		if _bottle_hitbox(bottle.position).has_point(point):
+			_shatter_bottle(Vector2(bottle.position))
 			bottles.remove_at(index)
 			_sound("glass")
 			return
@@ -937,6 +969,7 @@ func _draw() -> void:
 		if state in ["playing", "boss", "paused", "gameover"]:
 			for bottle in bottles:
 				_draw_bottle(bottle.position)
+			_draw_bottle_fragments()
 		if state in ["playing", "boss", "paused", "gameover"]:
 			for actor in actors: _draw_actor(actor)
 			_draw_foreground(town)
@@ -1023,45 +1056,140 @@ func _draw_bottle(position: Vector2) -> void:
 	draw_rect(Rect2(position + Vector2(-3, -8), Vector2(1, 5)), glass_light)
 	draw_rect(Rect2(position + Vector2(-1, -16), Vector2(1, 4)), glass_light)
 
+func _shatter_bottle(position: Vector2) -> void:
+	var random := RandomNumberGenerator.new()
+	random.seed = hash(Vector3(position.x, position.y, elapsed))
+	for index in range(10):
+		var angle := random.randf_range(-PI + 0.2, -0.2)
+		var speed := random.randf_range(35.0, 95.0)
+		bottle_fragments.append({
+			"position": position + Vector2(random.randf_range(-3.0, 3.0), random.randf_range(-14.0, -5.0)),
+			"velocity": Vector2(cos(angle), sin(angle)) * speed,
+			"rotation": random.randf_range(0.0, TAU),
+			"spin": random.randf_range(-8.0, 8.0),
+			"size": random.randf_range(2.0, 4.0),
+			"life": random.randf_range(0.35, 0.65),
+			"color": Color("8fc59d") if index % 3 == 0 else Color("365e4e"),
+		})
+
+func _tick_bottle_fragments(delta: float) -> void:
+	for fragment in bottle_fragments:
+		fragment.position += fragment.velocity * delta
+		fragment.velocity.y += 150.0 * delta
+		fragment.rotation += fragment.spin * delta
+		fragment.life -= delta
+	bottle_fragments = bottle_fragments.filter(func(fragment: Dictionary) -> bool: return fragment.life > 0.0)
+
+func _draw_bottle_fragments() -> void:
+	for fragment in bottle_fragments:
+		var position: Vector2 = fragment.position
+		var size: float = fragment.size
+		var rotation: float = fragment.rotation
+		var points := PackedVector2Array([
+			position + Vector2(0, -size).rotated(rotation),
+			position + Vector2(size, size).rotated(rotation),
+			position + Vector2(-size, size * 0.5).rotated(rotation),
+		])
+		var color: Color = fragment.color
+		color.a = clampf(float(fragment.life) * 2.5, 0.0, 1.0)
+		draw_colored_polygon(points, color)
+
 func _boss_hitbox() -> Rect2:
 	return Rect2(BOSS_POSITION + Vector2(-24, -72), Vector2(48, 72))
 
 func _draw_boss() -> void:
 	var point := BOSS_POSITION
-	var coat: Color = [Color("613f32"), Color("2e4652"), Color("6a342d")][boss_variant]
-	var accent: Color = [Color("c34a37"), Color("91b0a7"), Color("e2bc50")][boss_variant]
-	var skin: Color = [Color("d89b6d"), Color("b97850"), Color("dca67a")][boss_variant]
-	var hat: Color = [Color("573326"), Color("27383e"), Color("6d452c")][boss_variant]
-	draw_rect(Rect2(point + Vector2(-28, 0), Vector2(56, 3)), Color("72573f"))
-	draw_rect(Rect2(point + Vector2(-18, -18), Vector2(36, 18)), Color("241d20"))
-	draw_rect(Rect2(point + Vector2(-16, -24), Vector2(32, 25)), coat)
-	draw_rect(Rect2(point + Vector2(-22, -21), Vector2(8, 17)), coat)
-	draw_rect(Rect2(point + Vector2(14, -21), Vector2(8, 17)), coat)
-	draw_rect(Rect2(point + Vector2(-4, -24), Vector2(8, 24)), accent)
-	draw_rect(Rect2(point + Vector2(-18, -44), Vector2(36, 24)), Color("241d20"))
-	draw_rect(Rect2(point + Vector2(-16, -46), Vector2(32, 25)), skin)
-	draw_rect(Rect2(point + Vector2(-14, -39), Vector2(8, 3)), Color("1d1b1d"))
-	draw_rect(Rect2(point + Vector2(6, -39), Vector2(8, 3)), Color("1d1b1d"))
-	draw_rect(Rect2(point + Vector2(-8, -31), Vector2(16, 3)), Color("59332b"))
+	var coat: Color = [Color("38252a"), Color("202b31"), Color("44252a")][boss_variant]
+	var coat_light: Color = [Color("65404a"), Color("38515a"), Color("743c3f")][boss_variant]
+	var accent: Color = [Color("b52825"), Color("829c96"), Color("c89a39")][boss_variant]
+	var skin: Color = [Color("b97855"), Color("94644c"), Color("bd845c")][boss_variant]
+	var skin_shadow: Color = [Color("744034"), Color("55372f"), Color("754537")][boss_variant]
+	var hat: Color = [Color("24191e"), Color("172328"), Color("2b1b20")][boss_variant]
+	var outline := Color("120f12")
+	var leather := Color("493026")
+	draw_rect(Rect2(point + Vector2(-31, -2), Vector2(62, 6)), Color("5f4936"))
+	draw_rect(Rect2(point + Vector2(-24, -20), Vector2(18, 19)), outline)
+	draw_rect(Rect2(point + Vector2(6, -20), Vector2(18, 19)), outline)
+	draw_rect(Rect2(point + Vector2(-22, -21), Vector2(14, 18)), coat)
+	draw_rect(Rect2(point + Vector2(8, -21), Vector2(14, 18)), coat)
+	draw_rect(Rect2(point + Vector2(-22, -5), Vector2(15, 4)), leather)
+	draw_rect(Rect2(point + Vector2(7, -5), Vector2(15, 4)), leather)
+	draw_colored_polygon(PackedVector2Array([
+		point + Vector2(-24, -18), point + Vector2(-17, -48), point + Vector2(-8, -56),
+		point + Vector2(8, -56), point + Vector2(17, -48), point + Vector2(24, -18),
+		point + Vector2(18, -2), point + Vector2(-18, -2),
+	]), outline)
+	draw_colored_polygon(PackedVector2Array([
+		point + Vector2(-21, -19), point + Vector2(-15, -46), point + Vector2(-7, -53),
+		point + Vector2(7, -53), point + Vector2(15, -46), point + Vector2(21, -19),
+		point + Vector2(15, -4), point + Vector2(-15, -4),
+	]), coat)
+	draw_rect(Rect2(point + Vector2(-17, -43), Vector2(8, 37)), coat_light)
+	draw_rect(Rect2(point + Vector2(10, -42), Vector2(7, 36)), coat.darkened(0.2))
+	draw_rect(Rect2(point + Vector2(-4, -49), Vector2(8, 44)), Color("272124"))
+	draw_rect(Rect2(point + Vector2(-1, -48), Vector2(2, 41)), accent)
+	draw_rect(Rect2(point + Vector2(-13, -48), Vector2(26, 4)), leather)
+	draw_rect(Rect2(point + Vector2(-12, -50), Vector2(24, 3)), accent)
+	for button_y in [-34, -24, -14]:
+		draw_rect(Rect2(point + Vector2(-2, button_y), Vector2(4, 2)), Color("b19a66"))
+	draw_rect(Rect2(point + Vector2(-17, -62), Vector2(34, 19)), outline)
+	draw_rect(Rect2(point + Vector2(-15, -64), Vector2(30, 22)), skin_shadow)
+	draw_rect(Rect2(point + Vector2(-13, -65), Vector2(26, 20)), skin)
+	draw_rect(Rect2(point + Vector2(-15, -58), Vector2(4, 10)), skin_shadow)
+	draw_rect(Rect2(point + Vector2(11, -58), Vector2(4, 10)), skin_shadow)
+	draw_colored_polygon(PackedVector2Array([
+		point + Vector2(-12, -62), point + Vector2(-9, -54), point + Vector2(-2, -55), point + Vector2(0, -52),
+	]), skin_shadow)
+	draw_colored_polygon(PackedVector2Array([
+		point + Vector2(12, -62), point + Vector2(9, -54), point + Vector2(2, -55), point + Vector2(0, -52),
+	]), skin_shadow)
+	draw_rect(Rect2(point + Vector2(-11, -59), Vector2(7, 3)), outline)
+	draw_rect(Rect2(point + Vector2(4, -59), Vector2(7, 3)), outline)
+	draw_rect(Rect2(point + Vector2(-8, -58), Vector2(3, 1)), Color("f0b44c"))
+	draw_rect(Rect2(point + Vector2(5, -58), Vector2(3, 1)), Color("f0b44c"))
+	draw_colored_polygon(PackedVector2Array([
+		point + Vector2(-2, -57), point + Vector2(2, -57), point + Vector2(4, -48), point + Vector2(-3, -48),
+	]), skin_shadow)
+	draw_rect(Rect2(point + Vector2(-9, -46), Vector2(18, 3)), outline)
+	draw_line(point + Vector2(-7, -45), point + Vector2(8, -47), Color("8f2b2a"), 2.0)
+	draw_colored_polygon(PackedVector2Array([
+		point + Vector2(-8, -47), point + Vector2(0, -43), point + Vector2(8, -47),
+		point + Vector2(6, -39), point + Vector2(-6, -39),
+	]), Color("1b1518"))
+	draw_rect(Rect2(point + Vector2(-11, -51), Vector2(4, 2)), skin.darkened(0.2))
+	draw_rect(Rect2(point + Vector2(7, -51), Vector2(4, 2)), skin.darkened(0.2))
 	match boss_variant:
 		0:
-			draw_rect(Rect2(point + Vector2(-22, -49), Vector2(44, 5)), hat)
-			draw_rect(Rect2(point + Vector2(-14, -60), Vector2(28, 12)), hat)
-			draw_rect(Rect2(point + Vector2(-16, -48), Vector2(32, 3)), accent)
+			draw_rect(Rect2(point + Vector2(-25, -67), Vector2(50, 5)), outline)
+			draw_rect(Rect2(point + Vector2(-23, -68), Vector2(46, 5)), hat)
+			draw_rect(Rect2(point + Vector2(-16, -80), Vector2(32, 13)), outline)
+			draw_rect(Rect2(point + Vector2(-14, -81), Vector2(28, 15)), hat)
+			draw_rect(Rect2(point + Vector2(-18, -68), Vector2(36, 3)), accent)
 		1:
-			draw_rect(Rect2(point + Vector2(-19, -49), Vector2(38, 5)), hat)
-			draw_rect(Rect2(point + Vector2(-11, -65), Vector2(22, 17)), hat)
-			draw_rect(Rect2(point + Vector2(-11, -48), Vector2(22, 3)), accent)
-			draw_rect(Rect2(point + Vector2(-14, -41), Vector2(10, 5)), Color("1d1b1d"))
+			draw_rect(Rect2(point + Vector2(-22, -67), Vector2(44, 5)), outline)
+			draw_rect(Rect2(point + Vector2(-20, -68), Vector2(40, 5)), hat)
+			draw_rect(Rect2(point + Vector2(-13, -84), Vector2(26, 18)), outline)
+			draw_rect(Rect2(point + Vector2(-11, -86), Vector2(22, 20)), hat)
+			draw_rect(Rect2(point + Vector2(-13, -69), Vector2(26, 3)), accent)
+			draw_rect(Rect2(point + Vector2(-14, -64), Vector2(7, 7)), outline)
 		2:
-			draw_rect(Rect2(point + Vector2(-24, -49), Vector2(48, 5)), hat)
-			draw_rect(Rect2(point + Vector2(-13, -60), Vector2(26, 12)), hat)
-			draw_rect(Rect2(point + Vector2(-18, -48), Vector2(36, 3)), accent)
-			draw_rect(Rect2(point + Vector2(-14, -29), Vector2(28, 4)), accent)
-	draw_rect(Rect2(point + Vector2(-26, -14), Vector2(13, 3)), Color("b7b9b4"))
-	draw_rect(Rect2(point + Vector2(13, -14), Vector2(13, 3)), Color("b7b9b4"))
-	draw_rect(Rect2(point + Vector2(-24, -12), Vector2(4, 9)), Color("3e474b"))
-	draw_rect(Rect2(point + Vector2(20, -12), Vector2(4, 9)), Color("3e474b"))
+			draw_rect(Rect2(point + Vector2(-28, -67), Vector2(56, 5)), outline)
+			draw_rect(Rect2(point + Vector2(-26, -68), Vector2(52, 5)), hat)
+			draw_rect(Rect2(point + Vector2(-15, -80), Vector2(30, 14)), outline)
+			draw_rect(Rect2(point + Vector2(-13, -82), Vector2(26, 16)), hat)
+			draw_rect(Rect2(point + Vector2(-21, -69), Vector2(42, 3)), accent)
+	draw_rect(Rect2(point + Vector2(-30, -39), Vector2(12, 9)), outline)
+	draw_rect(Rect2(point + Vector2(18, -39), Vector2(12, 9)), outline)
+	draw_rect(Rect2(point + Vector2(-28, -40), Vector2(10, 8)), skin)
+	draw_rect(Rect2(point + Vector2(18, -40), Vector2(10, 8)), skin)
+	draw_rect(Rect2(point + Vector2(-29, -31), Vector2(15, 5)), outline)
+	draw_rect(Rect2(point + Vector2(14, -31), Vector2(15, 5)), outline)
+	draw_rect(Rect2(point + Vector2(-34, -30), Vector2(18, 3)), Color("9da19b"))
+	draw_rect(Rect2(point + Vector2(-33, -27), Vector2(5, 7)), Color("34383a"))
+	draw_rect(Rect2(point + Vector2(-29, -36), Vector2(3, 9)), Color("34383a"))
+	draw_rect(Rect2(point + Vector2(16, -30), Vector2(18, 3)), Color("9da19b"))
+	draw_rect(Rect2(point + Vector2(28, -27), Vector2(5, 7)), Color("34383a"))
+	draw_rect(Rect2(point + Vector2(26, -36), Vector2(3, 9)), Color("34383a"))
 	_center(boss_name, 337, 16, Color("ffd080"))
 
 func _draw_backdrop() -> void:

@@ -89,6 +89,9 @@ func _run() -> void:
 	var bottles_before: int = game.bottles.size()
 	game._shoot(game.bottles[0].position + Vector2(0, -9))
 	check(game.bottles.size() == bottles_before - 1 and game.score == score_before_bottle, "shooting a bottle removes it without awarding score")
+	check(game.bottle_fragments.size() == 10, "shooting a bottle creates visible glass fragments")
+	game._process(0.7)
+	check(game.bottle_fragments.is_empty(), "bottle fragments disappear after the shatter animation")
 	var found_civilian := false
 	for seed_value in range(128):
 		game._start_game()
@@ -202,7 +205,7 @@ func _run() -> void:
 	game._shoot(game.BOSS_POSITION + Vector2(0, -60))
 	check(game.state == "boss" and game.lives == lives_before_boss, "shooting before draw cannot damage the boss")
 	game._process(game.boss_draw_delay_left)
-	check(game.boss_draw_called and is_equal_approx(game.boss_time_left, game.BOSS_MOUSE_DUEL_SECONDS), "draw starts a three-second mouse shoot window")
+	check(game.boss_draw_called and is_equal_approx(game.boss_time_left, 2.0), "draw starts a two-second mouse shoot window")
 	game._shoot(game.BOSS_POSITION + Vector2(0, -60))
 	check(game.state == "transition" and game.lives == lives_before_boss + 1, "defeating the boss awards one life and starts the next stage transition")
 	game._process(game.STAGE_CLEAR_HOLD + game.STAGE_SCROLL_DURATION)

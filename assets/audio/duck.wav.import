@@ -2,13 +2,13 @@
 
 importer="wav"
 type="AudioStreamWAV"
-uid="uid://c2k28tk83lroa"
-path="res://.godot/imported/dont_shoot.wav-0f795ab00b4ec2053dbbc88b4077ae87.sample"
+uid="uid://b4t6vjyg2hgdm"
+path="res://.godot/imported/duck.wav-10e77155134497be8b25f87c304f9d85.sample"
 
 [deps]
 
-source_file="res://assets/audio/dont_shoot.wav"
-dest_files=["res://.godot/imported/dont_shoot.wav-0f795ab00b4ec2053dbbc88b4077ae87.sample"]
+source_file="res://assets/audio/duck.wav"
+dest_files=["res://.godot/imported/duck.wav-10e77155134497be8b25f87c304f9d85.sample"]
 
 [params]
 
