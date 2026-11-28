@@ -71,6 +71,7 @@ class Bridge:
         self.stopping = asyncio.Event()
         self.http = None
         self.transport = None
+        self.loop = None
         self.pending_black_screen_event = None  # For black-screen laser detection protocol
 
     def send(self, data):
@@ -103,16 +104,18 @@ class Bridge:
         Uses simple red-dot detection (no complex OpenCV) on pure black background.
         """
         mapper = self.mapper
+        pending = self.pending_black_screen_event
+        fired_at = pending["fired_at"] if pending and pending["id"] == identifier else time.time()
         if mapper is None:
             self.send({"type": "shot", "id": identifier, "found": False,
-                       "reason": "not calibrated"})
+                       "fired_at": fired_at, "reason": "not calibrated"})
             return
         
         # Capture latest frame (should be pure black with red dot)
         latest = self.camera.latest()
         if latest is None:
             self.send({"type": "shot", "id": identifier, "found": False,
-                       "reason": "no camera frame"})
+                       "fired_at": fired_at, "reason": "no camera frame"})
             return
         
         frame = latest.image
@@ -122,13 +125,15 @@ class Bridge:
         
         if laser is None:
             self.send({"type": "shot", "id": identifier, "found": False,
-                       "reason": "laser not detected"})
+                       "fired_at": fired_at, "reason": "laser not detected"})
             return
         
         # Project camera coordinates to screen coordinates
         screen_point = mapper.project((laser.x, laser.y))
         
-        result = {"type": "shot", "id": identifier, "found": screen_point is not None}
+        result = {"type": "shot", "id": identifier, "found": screen_point is not None,
+                  "fired_at": fired_at,
+                  "latency_ms": round((time.time() - fired_at) * 1000, 1)}
         if screen_point:
             result.update(x=screen_point[0], y=screen_point[1])
         else:
@@ -206,6 +211,21 @@ class Bridge:
             self.mapper = mapper
         return {"corners": points}
 
+    def measure_calibration(self, point):
+        mapper = self.mapper
+        if mapper is None:
+            raise ValueError("Save a calibration before testing accuracy")
+        if not isinstance(point, list) or len(point) != 2:
+            raise ValueError("Expected a camera point")
+        x, y = (float(value) for value in point)
+        if not math.isfinite(x) or not math.isfinite(y) or not (0 <= x <= 1 and 0 <= y <= 1):
+            raise ValueError("Camera point must be inside the image")
+        projected = mapper.project_unbounded((x, y))
+        four_point = Mapper(mapper.corners[:4]).project_unbounded((x, y))
+        if projected is None or four_point is None:
+            raise ValueError("Could not project camera point")
+        return {"screen_point": projected, "four_point_screen_point": four_point}
+
     def save_detector_settings(self, settings):
         with self.config_lock:
             updated = json.loads(json.dumps(self.config))
@@ -246,6 +266,25 @@ class Bridge:
         ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
         return encoded.tobytes() if ok else None
 
+    def get_calibration_detection(self):
+        mapper = self.mapper
+        if mapper is None:
+            raise ValueError("Save a calibration first")
+        frames = self.camera.snapshots()
+        now = time.monotonic()
+        if not frames or now - frames[-1].timestamp > .5:
+            raise RuntimeError("No fresh camera frame")
+        for frame in reversed(frames):
+            if now - frame.timestamp > .3:
+                break
+            laser = find_laser_cluster(frame.image)
+            if laser is not None:
+                point = mapper.project((laser.x, laser.y))
+                if point is None:
+                    return {"found": False}
+                return {"found": True, "x": point[0], "y": point[1]}
+        return {"found": False}
+
     def start_http(self):
         bridge = self
         class Handler(BaseHTTPRequestHandler):
@@ -282,6 +321,13 @@ class Bridge:
                         self.reply(503, {"error": "No fresh camera frame"})
                         return
                     self.reply(200, preview, "image/jpeg")
+                elif self.path == "/calibration/detection":
+                    try:
+                        self.reply(200, bridge.get_calibration_detection())
+                    except ValueError as exc:
+                        self.reply(409, {"error": str(exc)})
+                    except RuntimeError as exc:
+                        self.reply(503, {"error": str(exc)})
                 elif self.path == "/detector/settings":
                     self.reply(200, {"detector": bridge.config.get("detector", {})})
                 elif self.path == "/camera/exposure":
@@ -303,6 +349,15 @@ class Bridge:
                         self.reply(400, {"error": str(exc)})
                     except OSError as exc:
                         self.reply(500, {"error": f"Could not save calibration: {exc}"})
+                elif self.path == "/calibration/measure":
+                    try:
+                        size = int(self.headers.get("Content-Length", "0"))
+                        if not 0 < size < 512:
+                            raise ValueError("Invalid measurement payload size")
+                        body = json.loads(self.rfile.read(size))
+                        self.reply(200, bridge.measure_calibration(body["point"]))
+                    except (ValueError, KeyError, TypeError) as exc:
+                        self.reply(400, {"error": str(exc)})
                 elif self.path == "/detector/settings":
                     try:
                         size = int(self.headers.get("Content-Length", "0"))
@@ -339,7 +394,11 @@ class Bridge:
                         if not identifier:
                             raise ValueError("Missing shot identifier")
                         # Trigger async capture on black screen
-                        asyncio.create_task(bridge.capture_on_black_screen(identifier))
+                        if bridge.loop is None:
+                            raise RuntimeError("Event loop is unavailable")
+                        asyncio.run_coroutine_threadsafe(
+                            bridge.capture_on_black_screen(identifier), bridge.loop
+                        )
                         self.reply(200, {"status": "capturing"})
                     except (ValueError, KeyError, TypeError) as exc:
                         self.reply(400, {"error": str(exc)})
@@ -350,6 +409,7 @@ class Bridge:
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
     async def run(self):
+        self.loop = asyncio.get_running_loop()
         self.camera.start()
         self.start_http()
         bridge = self
@@ -367,9 +427,8 @@ class Bridge:
                         bridge.enqueue("mock")
                 except (ValueError, KeyError, TypeError, AttributeError):
                     logging.warning("Ignoring malformed simulation command")
-        loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGTERM, self.stopping.set)
-        self.transport, _protocol = await loop.create_datagram_endpoint(Commands, local_addr=("127.0.0.1", 4243))
+        self.loop.add_signal_handler(signal.SIGTERM, self.stopping.set)
+        self.transport, _protocol = await self.loop.create_datagram_endpoint(Commands, local_addr=("127.0.0.1", 4243))
         tasks = [asyncio.create_task(self.consume()), asyncio.create_task(self.status_loop())]
         if self.config["ble"]["enabled"]:
             tasks.append(asyncio.create_task(self.bluetooth()))

@@ -36,8 +36,10 @@ install_dir="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 mkdir -p "$HOME/.local/state/gunslinger"
 "$install_dir/.venv/bin/python" "$install_dir/bridge/bridge.py" >"$HOME/.local/state/gunslinger/bridge.log" 2>&1 &
 bridge_pid=$!
-cleanup() { kill "$bridge_pid" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+cleanup() { kill "$bridge_pid" 2>/dev/null || true; wait "$bridge_pid" 2>/dev/null || true; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 "$install_dir/.tools/godot" --path "$install_dir" --fullscreen
 """)
 launcher.chmod(0o755)

@@ -83,8 +83,9 @@ python3 -m venv .venv
 .venv/bin/python bridge/bridge.py --mock
 ```
 
-Start Godot in another terminal. Open **Calibration**, click the four marked
-projected corners in the camera preview (TL, TR, BR, BL), then **Save Calibration**.
+Start Godot in another terminal. Open **Calibration**, click the nine highlighted
+projected targets in the camera preview (TL, TR, BR, BL, top, right, bottom,
+left, center), then **Save**.
 Choose **Lightgun** in the menu. Place the mouse at the desired shot location
 and press **F8**. This renders a temporary laser in the simulated camera, detects
 it with OpenCV, maps its position and shoots in the game, including menu buttons.
@@ -99,8 +100,8 @@ measured. Other screen ratios letterbox.
 
 Baseline camera: **Raspberry Pi Camera Module 3, standard visible-light version**,
 with a Pi 5 compatible camera cable. USB UVC webcams also work. Consider the Wide
-version only if needed to cover the entire projection; corner-only calibration
-does not correct lens distortion.
+version only if needed to cover the entire projection; calibration does not
+correct lens distortion.
 
 Sources checked 2026-10-12:
 
@@ -139,7 +140,9 @@ pass the new backend explicitly to the installer; other settings are retained.
 For example, rerun `bash scripts/install-linux.sh opencv` for a USB webcam, then
 restart the game and recalibrate. Run `~/.local/bin/gunslinger` manually.
 Enable **automatic graphical login** in the desktop settings for boot-to-game.
-The launcher starts fullscreen and runs/stops its bridge alongside the game.
+The launcher starts fullscreen and stops and waits for its own bridge on exit.
+Both games use the same local ports and camera, so do not run them concurrently;
+stop any manually started bridge before launching either game.
 Logs: `~/.local/state/gunslinger/bridge.log`. Run as the logged-in user with camera
 and Bluetooth permissions, not as root. See the [camera setup guide](docs/camera.md)
 for backend choices, examples, device selection and troubleshooting.
@@ -163,15 +166,19 @@ the next frame is requested.
 4. Manual bridge startup: `.venv/bin/python bridge/bridge.py --camera picamera2`.
    For Pi cameras create the venv with `/usr/bin/python3 -m venv --system-site-packages`
    and install Bleak in it; use apt's NumPy/OpenCV/Picamera2.
-5. In Calibration check the whole projection is visible. Mark **the projected
-   image's** four corners in the camera view in the specified order, then Save.
-   These need not coincide with the camera sensor's corners.
-6. Test corners and center, then start. Recalibrate if camera/projector moves.
+5. In Calibration check the whole projection is visible. Click each highlighted
+   projected target in the camera preview in the specified order, then Save.
+   Edge targets correspond to the projected image's outer edge, not the camera
+   sensor's edge. Existing four-point calibrations still work.
+6. Use **Check Accuracy** to compare the saved map with a four-corner fit.
+   Use **Test Calibration** to show the detected laser position as a blue circle
+   on black; Escape or a click returns. Recalibrate if camera/projector moves.
 
-Tune `detector` thresholds against the actual laser. Optional Pi camera settings:
+Tune the camera for the actual laser. Optional Pi camera settings:
 `exposure_us`, `gain`, `lens_position` (diopters, e.g. 0.5 for about 2 m) lock
 exposure/focus. Avoid a completely white, overexposed spot without a red halo.
-The prototype expects one laser and two agreeing detections. It does not perform
+Shots and Test Calibration use fixed red thresholds, not the adjustable detector
+settings. The bridge selects a compact red cluster; it does not perform
 lens-distortion correction or hardware exposure/BLE clock synchronization.
 
 ## Verification

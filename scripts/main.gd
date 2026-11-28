@@ -5,6 +5,16 @@ const BanditAppearance := preload("res://scripts/bandit_appearance.gd")
 const CivilianAppearance := preload("res://scripts/civilian_appearance.gd")
 const SIZE := Vector2(640, 360)
 const PREVIEW := Rect2(18, 74, 320, 240)
+const CALIBRATION_MARKER_SIZE := 14.0
+const CALIBRATION_TARGETS := [
+	Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1),
+	Vector2(0.5, 0), Vector2(1, 0.5), Vector2(0.5, 1), Vector2(0, 0.5), Vector2(0.5, 0.5),
+]
+const CALIBRATION_NAMES := ["TOP LEFT", "TOP RIGHT", "BOTTOM RIGHT", "BOTTOM LEFT", "TOP", "RIGHT", "BOTTOM", "LEFT", "CENTER"]
+const ACCURACY_TARGETS := [
+	Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), Vector2(0.5, 0.5),
+	Vector2(0.25, 0.25), Vector2(0.75, 0.25), Vector2(0.75, 0.75), Vector2(0.25, 0.75),
+]
 var score_path := "user://highscores.json"
 var settings_path := "user://settings.cfg"
 const DIFFICULTIES := ["Easy", "Medium", "Hard"]
@@ -71,6 +81,7 @@ var actors: Array[Dictionary] = []
 var shots: Array[Dictionary] = []
 var highscores: Dictionary = {}
 var ui: Control
+var marker_overlay: Node2D
 var buttons: Array[Dictionary] = []
 var font: Font
 var udp := PacketPeerUDP.new()
@@ -81,10 +92,20 @@ var camera_texture: ImageTexture
 var preview_timer := 0.0
 var preview_busy := false
 var preview_error := "Start the camera bridge to see a preview."
+var preview_request_is_test := false
+var test_detection_found := false
+var test_detection_point := Vector2.ZERO
+var test_detection_ttl := 0.0
+var test_detection_error := ""
 var calibration_points: Array[Vector2] = []
 var saved_points: Array[Vector2] = []
 var calibration_saved := false
 var calibration_post_pending := false
+var measurement_pending := false
+var measurement_errors: Array[float] = []
+var four_point_errors: Array[float] = []
+var measurement_delta := Vector2.ZERO
+var detector_load_pending := false
 var bridge_status := "Camera bridge offline"
 var bridge_last_seen := -100.0
 var bridge_connected := false
@@ -95,6 +116,7 @@ var audio_players: Dictionary = {}
 var rng := RandomNumberGenerator.new()
 var saved_run := false
 var seen_shots: Array[String] = []
+var seen_triggers: Array[String] = []
 
 # Detector settings for calibration
 var detector_settings: Dictionary = {"min_red": 210, "min_red_excess": 55}
@@ -119,6 +141,10 @@ func _ready() -> void:
 	ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(ui)
+	marker_overlay = Node2D.new()
+	marker_overlay.z_index = 10
+	marker_overlay.draw.connect(_draw_calibration_markers)
+	add_child(marker_overlay)
 	bridge_disconnect_dialog = AcceptDialog.new()
 	bridge_disconnect_dialog.title = "Bridge disconnected"
 	bridge_disconnect_dialog.dialog_text = "Connection to the camera bridge was lost. Check that the bridge is running."
@@ -142,7 +168,6 @@ func _ready() -> void:
 	command_udp.set_dest_address("127.0.0.1", 4243)
 	_load_settings()
 	_load_scores()
-	config_request.request("http://127.0.0.1:4244/calibration")
 	if DisplayServer.get_name() != "headless":
 		var sound_files := {
 			"shot": "shot.wav",
@@ -489,133 +514,161 @@ func _resume_game() -> void:
 
 func _show_calibration() -> void:
 	_stop_background_music()
+	if measurement_pending:
+		config_request.cancel_request()
 	state = "calibration"
 	_clear_ui()
 	calibration_points.clear()
 	calibration_saved = false
+	measurement_pending = false
 	preview_timer = 0.0
 	show_detection_preview = false
+	ui.show()
 	detector_settings_pending = false
 	config_request.request("http://127.0.0.1:4244/calibration")
-	config_request.request("http://127.0.0.1:4244/detector/settings")
-	
-	# Title
-	_center("CAMERA CALIBRATION", 20, 18, Color.WHITE)
-	
-	# Corner calibration section
-	_text("1. SET SCREEN CORNERS", Vector2(375, 68), 12, Color.LIGHT_GRAY)
-	_text("Points: %d/4" % [calibration_points.size()], Vector2(375, 88), 11, Color.WHITE)
-	
-	# Laser detection section
-	_text("2. ADJUST LASER DETECTION", Vector2(375, 115), 12, Color.LIGHT_GRAY)
-	
-	_text("Min Red:", Vector2(375, 138), 10, Color.GRAY)
-	_text(str(detector_settings.get("min_red", 210)), Vector2(450, 138), 10, Color.WHITE)
-	_button("-", Rect2(470, 135, 14, 12), func() -> void:
-		detector_settings["min_red"] = max(0, detector_settings.get("min_red", 210) - 10)
-		_save_detector_settings())
-	_button("+", Rect2(488, 135, 14, 12), func() -> void:
-		detector_settings["min_red"] = min(255, detector_settings.get("min_red", 210) + 10)
-		_save_detector_settings())
-	
-	_text("Red Excess:", Vector2(375, 160), 10, Color.GRAY)
-	_text(str(detector_settings.get("min_red_excess", 55)), Vector2(450, 160), 10, Color.WHITE)
-	_button("-", Rect2(470, 157, 14, 12), func() -> void:
-		detector_settings["min_red_excess"] = max(0, detector_settings.get("min_red_excess", 55) - 5)
-		_save_detector_settings())
-	_button("+", Rect2(488, 157, 14, 12), func() -> void:
-		detector_settings["min_red_excess"] = min(255, detector_settings.get("min_red_excess", 55) + 5)
-		_save_detector_settings())
-	
-	# Camera exposure section
-	_text("3. CAMERA EXPOSURE", Vector2(375, 185), 12, Color.LIGHT_GRAY)
-	_text("Exposure (µs):", Vector2(375, 208), 10, Color.GRAY)
-	_text(str(camera_exposure_us), Vector2(450, 208), 10, Color.WHITE)
-	_button("-", Rect2(470, 205, 14, 12), func() -> void:
-		camera_exposure_us = max(100, camera_exposure_us - 1000)
-		_save_camera_exposure())
-	_button("+", Rect2(488, 205, 14, 12), func() -> void:
-		camera_exposure_us = min(100000, camera_exposure_us + 1000)
-		_save_camera_exposure())
-	
-	# Preview toggle and status
-	_button("PREVIEW", Rect2(375, 235, 70, 16), func() -> void:
-		show_detection_preview = not show_detection_preview)
-	var preview_status = "ON" if show_detection_preview else "OFF"
-	_text(preview_status, Vector2(455, 237), 10, Color.YELLOW if show_detection_preview else Color.GRAY)
-	
-	# Status line
-	var status_text := "SAVED" if calibration_saved else "Not saved"
-	_text(status_text, Vector2(375, 258), 10, Color.GREEN if calibration_saved else Color.GRAY)
-	
-	# Bottom action buttons - stacked vertically with big spacing
-	_button("RESET", Rect2(375, 285, 110, 18), func() -> void:
+	_button("RESET", Rect2(360, 109, 92, 23), func() -> void:
 		calibration_points.clear()
 		calibration_saved = false)
-	_button("SAVE", Rect2(375, 309, 110, 18), _save_calibration)
-	_button("BACK", Rect2(375, 333, 110, 18), _show_menu)
+	_button("SAVE", Rect2(463, 109, 92, 23), _save_calibration)
+	_button("CHECK ACCURACY", Rect2(360, 134, 202, 20), _show_accuracy_test)
+	_button("-", Rect2(500, 166, 28, 20), func() -> void:
+		detector_settings["min_red"] = maxi(0, int(detector_settings.get("min_red", 210)) - 10)
+		_save_detector_settings())
+	_button("+", Rect2(534, 166, 28, 20), func() -> void:
+		detector_settings["min_red"] = mini(255, int(detector_settings.get("min_red", 210)) + 10)
+		_save_detector_settings())
+	_button("-", Rect2(500, 192, 28, 20), func() -> void:
+		detector_settings["min_red_excess"] = maxi(0, int(detector_settings.get("min_red_excess", 55)) - 5)
+		_save_detector_settings())
+	_button("+", Rect2(534, 192, 28, 20), func() -> void:
+		detector_settings["min_red_excess"] = mini(255, int(detector_settings.get("min_red_excess", 55)) + 5)
+		_save_detector_settings())
+	_button("TEST CALIBRATION", Rect2(360, 224, 202, 23), func() -> void:
+		_set_detection_preview(true))
+	_button("-", Rect2(500, 260, 28, 20), func() -> void:
+		camera_exposure_us = maxi(100, camera_exposure_us - 1000)
+		_save_camera_exposure())
+	_button("+", Rect2(534, 260, 28, 20), func() -> void:
+		camera_exposure_us = mini(100000, camera_exposure_us + 1000)
+		_save_camera_exposure())
+	_button("BACK", Rect2(360, 306, 202, 26), _show_menu)
+
+func _show_accuracy_test() -> void:
+	if saved_points.is_empty():
+		_notice("Save a calibration first")
+		return
+	state = "calibration_test"
+	_clear_ui()
+	measurement_errors.clear()
+	four_point_errors.clear()
+	measurement_delta = Vector2.ZERO
+	measurement_pending = false
+	preview_timer = 0.0
+	_button("BACK", Rect2(360, 306, 202, 26), _show_calibration)
+
+func _measure_calibration(point: Vector2) -> void:
+	if measurement_pending or measurement_errors.size() >= ACCURACY_TARGETS.size():
+		return
+	measurement_pending = config_request.request(
+		"http://127.0.0.1:4244/calibration/measure",
+		PackedStringArray(["Content-Type: application/json"]),
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"point": [point.x, point.y]})
+	) == OK
+	if not measurement_pending:
+		_notice("Camera bridge unavailable")
+
+func _set_detection_preview(enabled: bool) -> void:
+	if preview_busy:
+		camera_request.cancel_request()
+		preview_busy = false
+	show_detection_preview = enabled
+	ui.visible = not enabled
+	preview_timer = 0.35 if enabled else 0.0
+	test_detection_found = false
+	test_detection_ttl = 0.0
+	test_detection_error = ""
+	queue_redraw()
 
 func _save_detector_settings() -> void:
-	var err := config_request.request(
+	detector_settings_pending = config_request.request(
 		"http://127.0.0.1:4244/detector/settings",
 		PackedStringArray(["Content-Type: application/json"]),
 		HTTPClient.METHOD_POST,
 		JSON.stringify(detector_settings)
-	)
-	detector_settings_pending = err == OK
+	) == OK
 
 func _save_camera_exposure() -> void:
-	var err := config_request.request(
+	camera_exposure_pending = config_request.request(
 		"http://127.0.0.1:4244/camera/exposure",
 		PackedStringArray(["Content-Type: application/json"]),
 		HTTPClient.METHOD_POST,
 		JSON.stringify({"exposure_us": camera_exposure_us})
-	)
-	camera_exposure_pending = err == OK
+	) == OK
 
 func _save_calibration() -> void:
-	if calibration_points.size() != 4:
-		_notice("Select all four corners first")
+	if calibration_points.size() != CALIBRATION_TARGETS.size():
+		_notice("Select all nine targets first")
 		return
 	var points: Array = []
-	for point in calibration_points: points.append([point.x, point.y])
-	var err := config_request.request("http://127.0.0.1:4244/calibration", PackedStringArray(["Content-Type: application/json"]), HTTPClient.METHOD_POST, JSON.stringify({"corners": points}))
-	calibration_post_pending = err == OK
-	if err != OK: _notice("Camera bridge unavailable")
+	for point in calibration_points:
+		points.append([point.x, point.y])
+	calibration_post_pending = config_request.request(
+		"http://127.0.0.1:4244/calibration",
+		PackedStringArray(["Content-Type: application/json"]),
+		HTTPClient.METHOD_POST,
+		JSON.stringify({"corners": points})
+	) == OK
+	if not calibration_post_pending:
+		_notice("Camera bridge unavailable")
 
 func _config_received(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	var parsed: Variant = null
+	if not body.is_empty():
+		parsed = JSON.parse_string(body.get_string_from_utf8())
 	var had_error := code != 200 or not parsed is Dictionary
-	
 	if had_error:
-		var error_msg := str(parsed.get("error", "Camera bridge unavailable")) if parsed is Dictionary else "Camera bridge unavailable"
+		var detail := "Camera bridge unavailable"
+		if parsed is Dictionary:
+			detail = str(parsed.get("error", detail))
 		if camera_exposure_pending:
-			error_msg = "Exposure control not supported: " + error_msg
-			_notice(error_msg)
-		elif not detector_settings_pending and not calibration_post_pending:
-			_notice(error_msg)
+			_notice("Exposure control not supported: " + detail)
+		elif detector_settings_pending or calibration_post_pending or measurement_pending:
+			_notice(detail)
 		detector_settings_pending = false
 		calibration_post_pending = false
 		camera_exposure_pending = false
+		detector_load_pending = false
+		measurement_pending = false
 		return
-	
-	# Handle detector settings response
-	if parsed.has("detector"):
-		var settings: Variant = parsed.get("detector", {})
-		if settings is Dictionary:
-			detector_settings = settings
+	if parsed.has("screen_point") and measurement_pending:
+		measurement_pending = false
+		var values: Variant = parsed.screen_point
+		var four_values: Variant = parsed.get("four_point_screen_point")
+		if state != "calibration_test":
+			return
+		if not values is Array or values.size() != 2 or not four_values is Array or four_values.size() != 2 or measurement_errors.size() >= ACCURACY_TARGETS.size():
+			_notice("Invalid measurement response")
+			return
+		var screen_point := Vector2(float(values[0]), float(values[1]))
+		var four_point := Vector2(float(four_values[0]), float(four_values[1]))
+		four_point_errors.append(((four_point - ACCURACY_TARGETS[measurement_errors.size()]) * SIZE).length())
+		measurement_delta = (screen_point - ACCURACY_TARGETS[measurement_errors.size()]) * SIZE
+		measurement_errors.append(measurement_delta.length())
+		return
+	if measurement_pending:
+		measurement_pending = false
+		_notice("Invalid measurement response")
+		return
+	if parsed.has("detector") and not parsed.has("corners"):
+		detector_settings = parsed.detector
 		detector_settings_pending = false
-		if calibration_post_pending or camera_exposure_pending:
-			return
-	
-	# Handle camera exposure response
+		detector_load_pending = false
+		return
 	if parsed.has("exposure_us"):
-		camera_exposure_us = int(parsed.get("exposure_us", camera_exposure_us))
+		camera_exposure_us = int(parsed.exposure_us)
 		camera_exposure_pending = false
-		if calibration_post_pending:
-			return
-	
-	# Handle calibration response
+		return
 	if parsed.has("corners"):
 		saved_points.clear()
 		var values: Variant = parsed.get("corners", [])
@@ -627,26 +680,62 @@ func _config_received(_result: int, code: int, _headers: PackedStringArray, body
 			calibration_post_pending = false
 			calibration_saved = true
 			_notice("Calibration saved")
+		elif state == "calibration" and not detector_load_pending:
+			detector_load_pending = config_request.request("http://127.0.0.1:4244/detector/settings") == OK
 
 func _camera_received(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	preview_busy = false
+	if preview_request_is_test:
+		if state != "calibration" or not show_detection_preview:
+			return
+		test_detection_found = false
+		if code != 200:
+			var error: Variant = JSON.parse_string(body.get_string_from_utf8())
+			test_detection_error = str(error.get("error", "Camera bridge unavailable")) if error is Dictionary else "Camera bridge unavailable"
+			return
+		var result: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if not result is Dictionary or typeof(result.get("found")) != TYPE_BOOL:
+			test_detection_error = "Invalid detection response"
+			return
+		if result.found:
+			var x: Variant = result.get("x")
+			var y: Variant = result.get("y")
+			if typeof(x) not in [TYPE_INT, TYPE_FLOAT] or typeof(y) not in [TYPE_INT, TYPE_FLOAT]:
+				test_detection_error = "Invalid detection coordinates"
+				return
+			var point := Vector2(float(x), float(y))
+			if not point.is_finite() or point.x < 0.0 or point.x > 1.0 or point.y < 0.0 or point.y > 1.0:
+				test_detection_error = "Invalid detection coordinates"
+				return
+			test_detection_point = point * SIZE
+			test_detection_found = true
+			test_detection_ttl = 0.4
+		test_detection_error = ""
+		return
+	if state == "calibration" and show_detection_preview:
+		return
 	if code != 200:
 		preview_error = "No camera preview. Check the bridge."
 		return
 	var image := Image.new()
-	if image.load_jpg_from_buffer(body) == OK:
-		if camera_texture and camera_texture.get_width() == image.get_width() and camera_texture.get_height() == image.get_height():
-			camera_texture.update(image)
-		else:
-			camera_texture = ImageTexture.create_from_image(image)
-		preview_error = ""
+	if image.load_jpg_from_buffer(body) != OK:
+		preview_error = "Camera returned an invalid image."
+		return
+	if camera_texture and camera_texture.get_width() == image.get_width() and camera_texture.get_height() == image.get_height():
+		camera_texture.update(image)
+	else:
+		camera_texture = ImageTexture.create_from_image(image)
+	preview_error = ""
 
 func _process(delta: float) -> void:
 	_poll_input()
 	var now := Time.get_ticks_msec() / 1000.0
 	_check_bridge_connection(now)
-	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN if state in ["playing", "boss", "transition"] and not bridge_disconnect_dialog.visible else Input.MOUSE_MODE_VISIBLE
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN if (state in ["playing", "boss", "transition"] and not bridge_disconnect_dialog.visible) or (state == "calibration" and show_detection_preview) else Input.MOUSE_MODE_VISIBLE
 	message_left = maxf(0.0, message_left - delta)
+	test_detection_ttl = maxf(0.0, test_detection_ttl - delta)
+	if test_detection_ttl == 0.0:
+		test_detection_found = false
 	damage_flash = maxf(0.0, damage_flash - delta)
 	muzzle_flash = maxf(0.0, muzzle_flash - delta)
 	
@@ -663,15 +752,18 @@ func _process(delta: float) -> void:
 	shots = shots.filter(func(shot: Dictionary) -> bool: return shot.ttl > 0.0)
 	if state in ["playing", "boss", "transition"]:
 		_tick_bottle_fragments(delta)
-	if state == "calibration":
+	if state in ["calibration", "calibration_test"]:
 		preview_timer -= delta
 		if preview_timer <= 0.0 and not preview_busy:
 			preview_timer = 0.15
-			preview_busy = true
-			if show_detection_preview:
-				preview_busy = camera_request.request("http://127.0.0.1:4244/calibration/preview.jpg") == OK
-			else:
-				preview_busy = camera_request.request("http://127.0.0.1:4244/frame.jpg") == OK
+			preview_request_is_test = state == "calibration" and show_detection_preview
+			preview_busy = camera_request.request(
+				"http://127.0.0.1:4244/calibration/detection"
+				if preview_request_is_test else "http://127.0.0.1:4244/frame.jpg"
+			) == OK
+			if not preview_busy and preview_request_is_test:
+				test_detection_found = false
+				test_detection_error = "Camera bridge unavailable"
 	if state == "playing":
 		elapsed += delta
 		if mode == "Timed" and elapsed >= 90.0:
@@ -693,6 +785,7 @@ func _process(delta: float) -> void:
 	elif state == "transition":
 		_tick_transition(delta)
 	queue_redraw()
+	marker_overlay.queue_redraw()
 
 func _tick_game(delta: float) -> void:
 	if reload_left > 0.0:
@@ -880,7 +973,12 @@ func _signal_black_screen_ready() -> void:
 	var error := request.request("http://127.0.0.1:4244/shot/black-screen", ["Content-Type: application/json"], HTTPClient.METHOD_POST, body)
 	if error != OK:
 		push_error("Failed to signal bridge: ", error)
-	request.tree_exited.connect(func(): request.queue_free())
+		request.queue_free()
+	else:
+		request.request_completed.connect(func(result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+			if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+				push_error("Bridge black-screen capture failed: ", result, " HTTP ", code)
+			request.queue_free())
 
 func _check_bridge_connection(now: float) -> void:
 	if now - bridge_last_seen <= BRIDGE_TIMEOUT:
@@ -903,20 +1001,20 @@ func _poll_input() -> void:
 		if not data is Dictionary: continue
 		if data.get("type") == "status":
 			_bridge_status_received(str(data.get("message", "Camera bridge connected")), Time.get_ticks_msec() / 1000.0)
-		elif data.get("type") == "lightgun_trigger" and input_mode == "Lightgun" and state != "calibration":
+		elif data.get("type") == "lightgun_trigger" and input_mode == "Lightgun" and state not in ["calibration", "calibration_test"]:
 			# New black-screen protocol: bridge tells game to render black screen
 			var trigger_id := str(data.get("id", ""))
-			if trigger_id.is_empty() or trigger_id in seen_shots:
+			if trigger_id.is_empty() or trigger_id in seen_triggers:
 				continue
-			seen_shots.append(trigger_id)
-			if seen_shots.size() > 128: seen_shots.pop_front()
+			seen_triggers.append(trigger_id)
+			if seen_triggers.size() > 128: seen_triggers.pop_front()
 			if state == "playing" and float(data.get("fired_at", 0.0)) < combat_started_at:
 				continue
 			# Start black screen render and prepare to signal bridge
 			current_shot_id = trigger_id
 			black_screen_active = true
 			black_screen_elapsed = 0.0
-		elif data.get("type") == "shot" and input_mode == "Lightgun" and state != "calibration":
+		elif data.get("type") == "shot" and input_mode == "Lightgun" and state not in ["calibration", "calibration_test"]:
 			# Legacy: direct shot result (from old protocol or mouse input simulation)
 			var identifier := str(data.get("id", ""))
 			var age := Time.get_unix_time_from_system() - float(data.get("fired_at", 0.0))
@@ -932,7 +1030,11 @@ func _poll_input() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
-			if state in ["playing", "boss", "transition"]: _pause()
+			if state == "calibration" and show_detection_preview:
+				_set_detection_preview(false)
+			elif state == "calibration_test":
+				_show_calibration()
+			elif state in ["playing", "boss", "transition"]: _pause()
 			elif state == "paused":
 				_resume_game()
 			else: _show_menu()
@@ -943,9 +1045,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			var position := get_global_mouse_position() / SIZE
 			command_udp.put_packet(JSON.stringify({"type": "simulate", "x": position.x, "y": position.y}).to_utf8_buffer())
 	if event is InputEventMouseButton and event.pressed:
+		if state == "calibration" and show_detection_preview and event.button_index == MOUSE_BUTTON_LEFT:
+			_set_detection_preview(false)
+			return
 		if state == "calibration" and event.button_index == MOUSE_BUTTON_LEFT and PREVIEW.has_point(event.position):
-			if calibration_points.size() < 4:
+			if calibration_points.size() < CALIBRATION_TARGETS.size():
 				calibration_points.append((event.position - PREVIEW.position) / PREVIEW.size)
+			return
+		if state == "calibration_test" and event.button_index == MOUSE_BUTTON_LEFT and PREVIEW.has_point(event.position):
+			_measure_calibration((event.position - PREVIEW.position) / PREVIEW.size)
 			return
 		if input_mode == "Mouse" and event.button_index == MOUSE_BUTTON_LEFT and state in ["playing", "boss"]: _shoot(event.position)
 		elif event.button_index == MOUSE_BUTTON_RIGHT: _reload()
@@ -957,6 +1065,13 @@ func _center(value: String, y: float, size: int = 18, color: Color = Color("f6e6
 	_text(value, Vector2((640 - font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x) / 2.0, y), size, color)
 
 func _draw() -> void:
+	if state == "calibration" and show_detection_preview:
+		draw_rect(Rect2(Vector2.ZERO, SIZE), Color.BLACK)
+		if test_detection_found:
+			draw_arc(test_detection_point, 16.0, 0.0, TAU, 48, Color.BLUE, 3.0)
+		if not test_detection_error.is_empty():
+			_center(test_detection_error, 30, 12, Color.WHITE)
+		return
 	_draw_backdrop()
 	var scrolling := state == "transition" or (state == "paused" and paused_state == "transition")
 	if scrolling:
@@ -990,6 +1105,8 @@ func _draw() -> void:
 		_center("MOVING TO STAGE %d" % (stage + 1), 189, 13)
 	elif state == "calibration":
 		_draw_calibration()
+	elif state == "calibration_test":
+		_draw_accuracy_test()
 	else:
 		draw_rect(Rect2(100, 38, 440, 302), Color(0.06, 0.055, 0.05, 0.93))
 		match state:
@@ -1289,49 +1406,82 @@ func _draw_actor(actor: Dictionary) -> void:
 			draw_colored_polygon(PackedVector2Array([point + Vector2(23, -15), point + Vector2(34, -11), point + Vector2(23, -7)]), Color("fff4b9"))
 
 func _draw_calibration() -> void:
-	draw_rect(Rect2(Vector2.ZERO, SIZE), Color("19232c"))
-	for point in [Vector2(3, 3), Vector2(625, 3), Vector2(625, 345), Vector2(3, 345)]:
-		draw_rect(Rect2(point, Vector2(12, 12)), Color("f7f0d0"))
-	
-	# Camera preview on left
-	_text("Camera Preview", Vector2(18, 65), 12)
-	draw_rect(PREVIEW, Color("101419"))
+	draw_rect(Rect2(Vector2.ZERO, SIZE), Color("192d32"))
+	_center("CAMERA CALIBRATION", 31, 18)
+	_text("CAMERA PREVIEW", Vector2(18, 64), 11)
+	draw_rect(PREVIEW, Color("101719"))
 	if camera_texture:
 		draw_texture_rect(camera_texture, PREVIEW, false)
 	else:
-		_text("Waiting for camera...", Vector2(73, 190), 12)
-	
-	# Draw calibration corner points
+		_text(preview_error, Vector2(34, 190), 10)
 	var points := calibration_points if not calibration_points.is_empty() else saved_points
 	for index in range(points.size()):
 		var position: Vector2 = PREVIEW.position + points[index] * PREVIEW.size
-		draw_circle(position, 4, Color("75ead4"))
-		_text(str(index + 1), position + Vector2(6, -5), 11, Color("75ead4"))
-		if index > 0: draw_line(PREVIEW.position + points[index - 1] * PREVIEW.size, position, Color("75ead4"), 1)
-	if points.size() == 4:
-		draw_line(PREVIEW.position + points[3] * PREVIEW.size, PREVIEW.position + points[0] * PREVIEW.size, Color("75ead4"), 1)
-	
-	# Draw crosshair at center of preview (cyan - won't interfere with red laser detection)
+		draw_circle(position, 4, Color("67e5d0"))
+		_text(str(index + 1), position + Vector2(6, -5), 11, Color("67e5d0"))
+		if index > 0 and index < 4:
+			draw_line(PREVIEW.position + points[index - 1] * PREVIEW.size, position, Color("67e5d0"))
+	if points.size() >= 4:
+		draw_line(PREVIEW.position + points[3] * PREVIEW.size, PREVIEW.position + points[0] * PREVIEW.size, Color("67e5d0"))
 	var center := PREVIEW.position + PREVIEW.size * 0.5
-	draw_line(center + Vector2(-12, 0), center + Vector2(12, 0), Color("00ffff"), 1)
-	draw_line(center + Vector2(0, -12), center + Vector2(0, 12), Color("00ffff"), 1)
-	
-	# Right panel instructions
-	_text("1. SET SCREEN CORNERS", Vector2(361, 65), 11, Color("f7d9a0"))
-	_text("Points: %d/4" % calibration_points.size(), Vector2(361, 78), 10, Color("b8a885"))
-	
-	# Detector settings display
-	_text("2. ADJUST LASER DETECTION", Vector2(361, 98), 11, Color("f7d9a0"))
-	_text("Min Red: %d" % detector_settings.get("min_red", 210), Vector2(361, 110), 10, Color("b8a885"))
-	_text("Red Excess: %d" % detector_settings.get("min_red_excess", 55), Vector2(361, 122), 10, Color("b8a885"))
-	
-	# Preview status
-	var preview_text := "Preview: ON" if show_detection_preview else "Preview: OFF"
-	_text(preview_text, Vector2(361, 138), 10, Color("75eb8c") if show_detection_preview else Color("8a9aaa"))
-	
-	# Status
-	var status_text := "SAVED ✓" if calibration_saved else "Not saved"
-	_text(status_text, Vector2(361, 150), 10, Color("75eb8c") if calibration_saved else Color("b8a885"))
-	
-	# Bridge status
-	_text(preview_error if not preview_error.is_empty() else bridge_status, Vector2(18, 336), 10)
+	draw_line(center + Vector2(-12, 0), center + Vector2(12, 0), Color("00ffff"))
+	draw_line(center + Vector2(0, -12), center + Vector2(0, 12), Color("00ffff"))
+	_text("1. CLICK YELLOW TARGET IN CAMERA VIEW", Vector2(360, 72), 10)
+	var next_target: String = CALIBRATION_NAMES[calibration_points.size()] if calibration_points.size() < CALIBRATION_TARGETS.size() else "READY TO SAVE"
+	_text("%d / 9  %s" % [calibration_points.size(), next_target], Vector2(360, 91), 11, Color("b9d8be"))
+	_text("2. LASER DETECTION", Vector2(360, 158), 10)
+	_text("Min red %d" % detector_settings.get("min_red", 210), Vector2(360, 179), 10)
+	_text("Red excess %d" % detector_settings.get("min_red_excess", 55), Vector2(360, 205), 10)
+	_text("3. CAMERA EXPOSURE  %d us" % camera_exposure_us, Vector2(360, 274), 10)
+	_text("SAVED" if calibration_saved else "Not saved", Vector2(360, 347), 10, Color("67e58d") if calibration_saved else Color("b9d8be"))
+	_text("Preview: Esc or click to return", Vector2(360, 292), 10)
+
+func _draw_accuracy_test() -> void:
+	draw_rect(Rect2(Vector2.ZERO, SIZE), Color("192d32"))
+	_center("CALIBRATION ACCURACY", 31, 18)
+	_text("CAMERA PREVIEW", Vector2(18, 64), 11)
+	draw_rect(PREVIEW, Color("101719"))
+	if camera_texture:
+		draw_texture_rect(camera_texture, PREVIEW, false)
+	else:
+		_text(preview_error, Vector2(34, 190), 10)
+	_text("CLICK THE YELLOW TARGET IN THE CAMERA", Vector2(360, 72), 10)
+	_text("Use the outer edge for edge targets.", Vector2(360, 90), 10)
+	_text("Test points: %d / %d" % [measurement_errors.size(), ACCURACY_TARGETS.size()], Vector2(360, 120), 12)
+	if not measurement_errors.is_empty():
+		var total := 0.0
+		var four_total := 0.0
+		var worst := 0.0
+		var four_worst := 0.0
+		for index in range(measurement_errors.size()):
+			total += measurement_errors[index]
+			four_total += four_point_errors[index]
+			worst = maxf(worst, measurement_errors[index])
+			four_worst = maxf(four_worst, four_point_errors[index])
+		_text("Last: %.1f px  (x %+.1f, y %+.1f)" % [measurement_errors[-1], measurement_delta.x, measurement_delta.y], Vector2(360, 155), 10)
+		_text("Saved map: mean %.1f, worst %.1f px" % [total / measurement_errors.size(), worst], Vector2(360, 178), 10)
+		_text("Four corners: mean %.1f, worst %.1f px" % [four_total / measurement_errors.size(), four_worst], Vector2(360, 198), 10)
+	if measurement_errors.size() == ACCURACY_TARGETS.size():
+		_text("Test complete", Vector2(360, 231), 12, Color("67e58d"))
+	elif measurement_pending:
+		_text("Measuring...", Vector2(360, 231), 11)
+	_text("Game pixels (640 x 360).", Vector2(360, 268), 10)
+
+func _draw_calibration_markers() -> void:
+	if state not in ["calibration", "calibration_test"] or show_detection_preview:
+		return
+	var active := Vector2(-1, -1)
+	if state == "calibration" and calibration_points.size() < CALIBRATION_TARGETS.size():
+		active = CALIBRATION_TARGETS[calibration_points.size()]
+	elif state == "calibration_test" and measurement_errors.size() < ACCURACY_TARGETS.size():
+		active = ACCURACY_TARGETS[measurement_errors.size()]
+	for point in CALIBRATION_TARGETS.slice(0, 4):
+		_draw_calibration_marker(point, Color("ffe58b") if point == active else Color.WHITE)
+	if active.x >= 0 and active not in CALIBRATION_TARGETS.slice(0, 4):
+		_draw_calibration_marker(active, Color("ffe58b"))
+
+func _draw_calibration_marker(point: Vector2, color: Color) -> void:
+	var position := point * SIZE - Vector2.ONE * CALIBRATION_MARKER_SIZE / 2.0
+	position.x = clampf(position.x, 0, SIZE.x - CALIBRATION_MARKER_SIZE)
+	position.y = clampf(position.y, 0, SIZE.y - CALIBRATION_MARKER_SIZE)
+	marker_overlay.draw_rect(Rect2(position, Vector2.ONE * CALIBRATION_MARKER_SIZE), color)

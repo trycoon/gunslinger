@@ -50,6 +50,13 @@ calibration does not correct lens distortion. The camera currently timestamps
 frame receipt, not hardware exposure. One gun/one laser is supported. No film
 assets or music are included.
 
+## Calibration and bridge synchronization
+
+The mock integration now exercises nine-point saving, independent accuracy
+measurements, black-screen laser testing, and the complete lightgun shot
+handshake. Four-point calibrations remain supported. Physical camera, projector,
+and gun behavior still requires hardware validation.
+
 ## Random encounter pacing — 2026-11-10
 
 The updated gameplay passed **65 Godot checks** with zero failures. Coverage now
