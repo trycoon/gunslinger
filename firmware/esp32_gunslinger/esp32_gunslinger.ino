@@ -4,8 +4,15 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <ArduinoOTA.h>
+#include <WiFi.h>
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include "wifi_config.h"
+
+static_assert(sizeof(AP_SSID) > 1, "AP_SSID must not be empty");
+static_assert(sizeof(AP_PASSWORD) > 8, "AP_PASSWORD must be at least 8 characters");
+static_assert(sizeof(OTA_PASSWORD) > 1, "OTA_PASSWORD must not be empty");
 
 // GPIO 33 is RTC-capable, so it can wake the ESP32 from deep sleep.
 constexpr int TRIGGER_PIN = 33; // Button connects to 3.3 V, INPUT_PULLDOWN.
@@ -39,6 +46,47 @@ class ServerCallbacks : public BLEServerCallbacks {
   }
 };
 
+bool otaReady = false;
+
+void setupOta() {
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.onStart([]() {
+    digitalWrite(LASER_PIN, LOW);
+    laserOn = false;
+    lastFiredAt = millis();
+    Serial.println("[OTA] Update started");
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("[OTA] Update complete; restarting");
+    if (ArduinoOTA.getCommand() == U_FLASH) {
+      for (int i = 0; i < 2; ++i) {
+        digitalWrite(LASER_PIN, HIGH);
+        delay(500);
+        digitalWrite(LASER_PIN, LOW);
+        delay(500);
+      }
+    }
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    lastFiredAt = millis();
+    Serial.printf("[OTA] Update failed: %u\n", static_cast<unsigned int>(error));
+  });
+  if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(AP_SSID, AP_PASSWORD)) {
+    Serial.println("[WIFI] Failed to start access point");
+    return;
+  }
+  ArduinoOTA.begin();
+  otaReady = true;
+  Serial.printf("[OTA] Access point '%s' at %s; hostname %s.local\n", AP_SSID,
+                WiFi.softAPIP().toString().c_str(), ArduinoOTA.getHostname().c_str());
+}
+
+void handleOta() {
+  if (otaReady) {
+    ArduinoOTA.handle();
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   const esp_sleep_wakeup_cause_t wakeupCause = esp_sleep_get_wakeup_cause();
@@ -61,6 +109,7 @@ void setup() {
   advertising->setScanResponse(true);
   BLEDevice::startAdvertising();
   Serial.println("[BLE] Advertising as Gunslinger-ESP32");
+  setupOta();
   lastFiredAt = millis();
   wakeShotPending = wakeupCause == ESP_SLEEP_WAKEUP_EXT0 && digitalRead(TRIGGER_PIN) == HIGH;
   if (wakeShotPending) {
@@ -99,6 +148,7 @@ void sleepUntilTrigger() {
 }
 
 void loop() {
+  handleOta();
   const unsigned long now = millis();
   if (advertiseAgain) {
     advertiseAgain = false;

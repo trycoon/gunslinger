@@ -34,11 +34,43 @@ reconnection. It only enters deep sleep when the trigger has returned low, so a
 held trigger cannot cause an immediate wake loop. No desktop Bluetooth pairing
 is needed.
 
+### Wi-Fi and firmware updates
+
+The firmware runs its own Wi-Fi access point and starts ArduinoOTA on it at
+boot, so no existing network is needed. BLE remains available. Deep-sleep wake
+is a fresh boot, so the access point and OTA are initialized again. OTA is
+unavailable while the device is asleep; pull the trigger to wake it first. The
+existing ten-minute shot inactivity timeout still applies.
+
+1. In `firmware/esp32_gunslinger`, copy `wifi_config.example.h` to
+   `wifi_config.h`. Set `AP_SSID` and `AP_PASSWORD` (at least 8 characters) for
+   the access point the ESP32 creates, and set `OTA_PASSWORD` to `goldstar`. This local file is ignored by
+   Git. Credentials are nevertheless embedded in the firmware binary.
+2. Flash the firmware **over USB once** with `pio run -t upload`. This also
+   installs the larger two-slot OTA partition table; an OTA update alone cannot
+   install that partition table. The ESP32 access point address is `192.168.4.1`.
+3. For subsequent updates, join the ESP32 access point from your computer,
+   build with `pio run`, then upload the resulting image:
+
+   ```sh
+   python3 ~/.platformio/packages/framework-arduinoespressif32/tools/espota.py \
+     -i 192.168.4.1 -a goldstar -f .pio/build/esp32thing/firmware.bin
+   ```
+
+The updater connects back to the computer on a dynamically selected TCP port;
+firewalls and network isolation must allow this as well as UDP port 3232 to the
+ESP32. OTA authentication does not encrypt the firmware or provide signed
+updates. After a successful firmware upload, the laser flashes twice and the
+ESP32 restarts. The flashes signal that the upload completed, not that the new
+firmware has booted successfully. The firmware already running on the ESP32
+must include this indication for it to flash.
+
 ### Serial diagnostics
 
 The firmware logs boot and wake information, BLE connection and advertising
-changes, shots, laser shutoff, and entry into deep sleep at 115200 baud. From
-`firmware/esp32_gunslinger`, run `pio device monitor` to follow the messages.
+changes, access point and OTA status, shots, laser shutoff, and entry into deep sleep
+at 115200 baud. From `firmware/esp32_gunslinger`, run `pio device monitor` to
+follow the messages.
 A notification being requested does not confirm that the bridge received it.
 
 ### Trigger wiring
